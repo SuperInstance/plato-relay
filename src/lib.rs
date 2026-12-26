@@ -14,7 +14,7 @@ pub struct Message {
     pub from: AgentId,
     pub to: AgentId,
     pub payload: String,
-    pub nutrient: f32,      // metadata value gained at each hop
+    pub nutrient: f32, // metadata value gained at each hop
     pub hop_count: u32,
     pub max_hops: u32,
 }
@@ -132,13 +132,17 @@ impl RelayNetwork {
     }
 
     pub fn alive_agents(&self) -> Vec<AgentId> {
-        self.agents.values().filter(|a| a.alive).map(|a| a.id).collect()
+        self.agents
+            .values()
+            .filter(|a| a.alive)
+            .map(|a| a.id)
+            .collect()
     }
 
     // ── Trust Management ──
 
     pub fn set_trust(&mut self, from: AgentId, to: AgentId, level: f32) {
-        let clamped = level.max(0.0).min(1.0);
+        let clamped = level.clamp(0.0, 1.0);
         self.trust.insert((from, to), clamped);
     }
 
@@ -158,7 +162,9 @@ impl RelayNetwork {
 
     /// Apply time-based trust decay (halflife model)
     pub fn decay_all_trust(&mut self, elapsed_secs: u64) {
-        if elapsed_secs == 0 { return; }
+        if elapsed_secs == 0 {
+            return;
+        }
         let factor = 0.5_f32.powi(elapsed_secs as i32 / self.trust_halflife_secs.max(1) as i32);
         for t in self.trust.values_mut() {
             *t *= factor;
@@ -170,8 +176,12 @@ impl RelayNetwork {
     /// Find best path using BFS with trust-weighted edges.
     /// Returns path as list of agent IDs (including source and destination).
     pub fn find_path(&self, from: AgentId, to: AgentId, max_hops: u32) -> Option<Vec<AgentId>> {
-        if from == to { return Some(vec![from]); }
-        if !self.agents.contains_key(&from) || !self.agents.contains_key(&to) { return None; }
+        if from == to {
+            return Some(vec![from]);
+        }
+        if !self.agents.contains_key(&from) || !self.agents.contains_key(&to) {
+            return None;
+        }
 
         // BFS with trust-weighted priority
         // Use VecDeque for BFS, track best trust path to each node
@@ -182,12 +192,16 @@ impl RelayNetwork {
         visited.insert(from);
 
         while let Some((current, path, path_trust)) = queue.pop_front() {
-            if path.len() as u32 > max_hops + 1 { continue; }
+            if path.len() as u32 > max_hops + 1 {
+                continue;
+            }
 
             // Find all neighbors (agents with bidirectional trust)
             let mut neighbors: Vec<(AgentId, f32)> = Vec::new();
-            for (id, _agent) in &self.agents {
-                if *id == current || visited.contains(id) { continue; }
+            for id in self.agents.keys() {
+                if *id == current || visited.contains(id) {
+                    continue;
+                }
                 let forward = self.trust(current, *id);
                 let backward = self.trust(*id, current);
                 if forward > 0.0 || backward > 0.0 {
@@ -265,7 +279,9 @@ impl RelayNetwork {
         };
 
         let hops = (path.len() - 1) as u32;
-        let cost = hops as f32 * self.hop_cost;
+        let gross_cost = hops as f32 * self.hop_cost;
+        let nutrient_gain = hops as f32 * self.nutrient_per_hop;
+        let cost = (gross_cost - nutrient_gain).max(0.0);
 
         // Check energy
         if let Some(agent) = self.agents.get_mut(&msg.from) {
@@ -277,7 +293,10 @@ impl RelayNetwork {
                     hops: 0,
                     cost: 0.0,
                     path: vec![],
-                    reason: format!("insufficient energy: need {:.2}, have {:.2}", cost, agent.energy),
+                    reason: format!(
+                        "insufficient energy: need {:.2}, have {:.2}",
+                        cost, agent.energy
+                    ),
                 };
             }
             agent.energy -= cost;
@@ -305,8 +324,10 @@ impl RelayNetwork {
     /// Returns all reachable agents from source.
     pub fn spore_probe(&self, source: AgentId, max_hops: u32) -> Vec<AgentId> {
         let mut reachable = Vec::new();
-        for (id, _) in &self.agents {
-            if *id == source { continue; }
+        for id in self.agents.keys() {
+            if *id == source {
+                continue;
+            }
             if self.find_path(source, *id, max_hops).is_some() {
                 reachable.push(*id);
             }
@@ -324,14 +345,17 @@ impl RelayNetwork {
     /// Average trust across all connections
     pub fn average_trust(&self) -> f32 {
         let count = self.trust.len();
-        if count == 0 { return 0.0; }
+        if count == 0 {
+            return 0.0;
+        }
         let sum: f32 = self.trust.values().sum();
         sum / count as f32
     }
 
     /// Strongest trust connection
     pub fn strongest_connection(&self) -> Option<(AgentId, AgentId, f32)> {
-        self.trust.iter()
+        self.trust
+            .iter()
             .filter(|(_, &t)| t > 0.0)
             .max_by(|a, b| a.1.partial_cmp(b.1).unwrap_or(std::cmp::Ordering::Equal))
             .map(|(&(a, b), &t)| (a, b, t))
@@ -339,7 +363,8 @@ impl RelayNetwork {
 
     /// Weakest non-zero trust connection
     pub fn weakest_connection(&self) -> Option<(AgentId, AgentId, f32)> {
-        self.trust.iter()
+        self.trust
+            .iter()
             .filter(|(_, &t)| t > 0.0)
             .min_by(|a, b| a.1.partial_cmp(b.1).unwrap_or(std::cmp::Ordering::Equal))
             .map(|(&(a, b), &t)| (a, b, t))
@@ -498,7 +523,7 @@ mod tests {
     #[test]
     fn test_send_nonexistent_source() {
         let mut net = triangle_network();
-    
+
         let msg = Message::new(99, 0, "hello");
         let result = net.send(msg);
         assert!(!result.delivered);
@@ -507,7 +532,7 @@ mod tests {
     #[test]
     fn test_send_nonexistent_dest() {
         let mut net = triangle_network();
-    
+
         let msg = Message::new(0, 99, "hello");
         let result = net.send(msg);
         assert!(!result.delivered);
@@ -537,6 +562,21 @@ mod tests {
         let _ = net.send(msg);
         // Energy should be reduced by hop_cost
         assert!(net.agent(0).unwrap().energy < 10.0);
+    }
+
+    #[test]
+    fn test_nutrient_offsets_hop_cost() {
+        let mut net = RelayNetwork::with_config(0.5, 0.1, 0.01, 0.02, 3600);
+        net.add_agent(0, 10.0);
+        net.add_agent(1, 10.0);
+        net.set_trust(0, 1, 0.9);
+        net.set_trust(1, 0, 0.9);
+
+        let result = net.send(Message::new(0, 1, "hello"));
+
+        assert!(result.delivered);
+        assert!((result.cost - 0.4).abs() < f32::EPSILON);
+        assert!((net.agent(0).unwrap().energy - 9.6).abs() < f32::EPSILON);
     }
 
     #[test]
