@@ -1,9 +1,10 @@
 //! plato-relay — Mycorrhizal I2I relay
 //!
-//! Messages route through emergent trust-weighted hop chains.
-//! No central routing table — paths emerge from local trust decisions.
+//! Finds a path with the fewest hops over directed trust links held in one
+//! in-memory table; among those, the one whose trust values have the largest
+//! product.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 pub type AgentId = u32;
 
@@ -14,7 +15,9 @@ pub struct Message {
     pub from: AgentId,
     pub to: AgentId,
     pub payload: String,
-    pub nutrient: f32, // metadata value gained at each hop
+    /// Not used by `send`.
+    pub nutrient: f32,
+    /// Not used by `send`; see `DeliveryResult::hops`.
     pub hop_count: u32,
     pub max_hops: u32,
 }
@@ -132,18 +135,25 @@ impl RelayNetwork {
     }
 
     pub fn alive_agents(&self) -> Vec<AgentId> {
-        self.agents
+        let mut ids = self
+            .agents
             .values()
             .filter(|a| a.alive)
             .map(|a| a.id)
-            .collect()
+            .collect::<Vec<_>>();
+        ids.sort_unstable();
+        ids
     }
 
     // ── Trust Management ──
 
-    pub fn set_trust(&mut self, from: AgentId, to: AgentId, level: f32) {
-        let clamped = level.clamp(0.0, 1.0);
-        self.trust.insert((from, to), clamped);
+    pub fn set_trust(&mut self, from: AgentId, to: AgentId, level: f32) -> bool {
+        // NaN is refused; other values are clamped to 0-1.
+        if level.is_nan() {
+            return false;
+        }
+        self.trust.insert((from, to), level.clamp(0.0, 1.0));
+        true
     }
 
     pub fn trust(&self, from: AgentId, to: AgentId) -> f32 {
@@ -152,12 +162,12 @@ impl RelayNetwork {
 
     pub fn boost_trust(&mut self, from: AgentId, to: AgentId) {
         let current = self.trust(from, to);
-        self.set_trust(from, to, (current + self.trust_boost).min(1.0));
+        self.set_trust(from, to, current + self.trust_boost);
     }
 
     pub fn degrade_trust(&mut self, from: AgentId, to: AgentId) {
         let current = self.trust(from, to);
-        self.set_trust(from, to, (current - self.trust_degrade).max(0.0));
+        self.set_trust(from, to, current - self.trust_degrade);
     }
 
     /// Apply time-based trust decay (halflife model)
@@ -165,7 +175,8 @@ impl RelayNetwork {
         if elapsed_secs == 0 {
             return;
         }
-        let factor = 0.5_f32.powi(elapsed_secs as i32 / self.trust_halflife_secs.max(1) as i32);
+        let halflives = elapsed_secs as f64 / self.trust_halflife_secs.max(1) as f64;
+        let factor = 0.5_f64.powf(halflives) as f32;
         for t in self.trust.values_mut() {
             *t *= factor;
         }
@@ -173,63 +184,61 @@ impl RelayNetwork {
 
     // ── Routing ──
 
-    /// Find best path using BFS with trust-weighted edges.
-    /// Returns path as list of agent IDs (including source and destination).
+    /// The path with the fewest hops, at most `max_hops`, along trust links
+    /// from each agent to the next. Among equally short paths, the one with the
+    /// largest product of trust.
     pub fn find_path(&self, from: AgentId, to: AgentId, max_hops: u32) -> Option<Vec<AgentId>> {
-        if from == to {
-            return Some(vec![from]);
-        }
         if !self.agents.contains_key(&from) || !self.agents.contains_key(&to) {
             return None;
         }
-
-        // BFS with trust-weighted priority
-        // Use VecDeque for BFS, track best trust path to each node
-        let mut queue: VecDeque<(AgentId, Vec<AgentId>, f32)> = VecDeque::new();
-        let mut visited: HashSet<AgentId> = HashSet::new();
-
-        queue.push_back((from, vec![from], 1.0));
-        visited.insert(from);
-
-        while let Some((current, path, path_trust)) = queue.pop_front() {
-            if path.len() as u32 > max_hops + 1 {
-                continue;
-            }
-
-            // Find all neighbors (agents with bidirectional trust)
-            let mut neighbors: Vec<(AgentId, f32)> = Vec::new();
-            for id in self.agents.keys() {
-                if *id == current || visited.contains(id) {
-                    continue;
-                }
-                let forward = self.trust(current, *id);
-                let backward = self.trust(*id, current);
-                if forward > 0.0 || backward > 0.0 {
-                    let edge_trust = (forward + backward) / 2.0;
-                    neighbors.push((*id, edge_trust));
-                }
-            }
-
-            // Sort by trust descending (prefer high-trust paths)
-            neighbors.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
-
-            for (neighbor, edge_trust) in neighbors {
-                let mut new_path = path.clone();
-                new_path.push(neighbor);
-
-                if neighbor == to {
-                    return Some(new_path);
-                }
-
-                visited.insert(neighbor);
-                queue.push_back((neighbor, new_path, path_trust * edge_trust));
+        let mut links: HashMap<AgentId, Vec<(AgentId, f32)>> = HashMap::new();
+        for (&(a, b), &t) in &self.trust {
+            if t > 0.0 && self.agents.get(&b).is_some_and(|agent| agent.alive) {
+                links.entry(a).or_default().push((b, t));
             }
         }
 
-        None // No path found
-    }
+        // Breadth first, one layer of hops at a time. Logarithms keep long
+        // products from vanishing.
+        let mut previous: HashMap<AgentId, AgentId> = HashMap::new();
+        let mut seen: HashSet<AgentId> = HashSet::from([from]);
+        let mut layer: BTreeMap<AgentId, f64> = BTreeMap::from([(from, 0.0)]);
+        let mut hops = 0;
+        while !layer.contains_key(&to) {
+            if hops == max_hops || layer.is_empty() {
+                return None;
+            }
+            hops += 1;
+            let mut next: BTreeMap<AgentId, (f64, AgentId)> = BTreeMap::new();
+            for (&node, &score) in &layer {
+                for &(neighbor, t) in links.get(&node).into_iter().flatten() {
+                    if seen.contains(&neighbor) {
+                        continue;
+                    }
+                    let candidate = score + f64::from(t).ln();
+                    let entry = next.entry(neighbor).or_insert((candidate, node));
+                    if candidate > entry.0 {
+                        *entry = (candidate, node);
+                    }
+                }
+            }
+            layer.clear();
+            for (node, (score, parent)) in next {
+                seen.insert(node);
+                previous.insert(node, parent);
+                layer.insert(node, score);
+            }
+        }
 
-    // ── Send ──
+        let mut path = vec![to];
+        let mut current = to;
+        while current != from {
+            current = previous[&current];
+            path.push(current);
+        }
+        path.reverse();
+        Some(path)
+    }
 
     /// Send a message through the relay network.
     pub fn send(&mut self, msg: Message) -> DeliveryResult {
@@ -258,24 +267,23 @@ impl RelayNetwork {
         }
 
         // Find path
-        let path = match self.find_path(msg.from, msg.to, msg.max_hops) {
-            Some(p) => p,
-            None => {
-                // Try direct trust as fallback
-                if self.trust(msg.from, msg.to) > 0.0 {
-                    vec![msg.from, msg.to]
-                } else {
-                    return DeliveryResult {
-                        delivered: false,
-                        from: msg.from,
-                        to: msg.to,
-                        hops: 0,
-                        cost: 0.0,
-                        path: vec![],
-                        reason: "no path found within max hops".to_string(),
-                    };
-                }
-            }
+        let refused = |reason: String| DeliveryResult {
+            delivered: false,
+            from: msg.from,
+            to: msg.to,
+            hops: 0,
+            cost: 0.0,
+            path: vec![],
+            reason,
+        };
+        let usable = |x: f32| x.is_finite() && x >= 0.0;
+        if !usable(self.hop_cost) || !usable(self.nutrient_per_hop) {
+            return refused(
+                "hop cost or nutrient is not a finite number of at least 0".to_string(),
+            );
+        }
+        let Some(path) = self.find_path(msg.from, msg.to, msg.max_hops) else {
+            return refused("no path found within max hops".to_string());
         };
 
         let hops = (path.len() - 1) as u32;
@@ -285,7 +293,8 @@ impl RelayNetwork {
 
         // Check energy
         if let Some(agent) = self.agents.get_mut(&msg.from) {
-            if agent.energy < cost {
+            // A NaN energy or cost never passes.
+            if !(agent.energy >= cost && cost.is_finite()) {
                 return DeliveryResult {
                     delivered: false,
                     from: msg.from,
@@ -332,6 +341,7 @@ impl RelayNetwork {
                 reachable.push(*id);
             }
         }
+        reachable.sort_unstable();
         reachable
     }
 
@@ -357,7 +367,7 @@ impl RelayNetwork {
         self.trust
             .iter()
             .filter(|(_, &t)| t > 0.0)
-            .max_by(|a, b| a.1.partial_cmp(b.1).unwrap_or(std::cmp::Ordering::Equal))
+            .max_by(|a, b| a.1.total_cmp(b.1).then_with(|| b.0.cmp(a.0)))
             .map(|(&(a, b), &t)| (a, b, t))
     }
 
@@ -366,7 +376,7 @@ impl RelayNetwork {
         self.trust
             .iter()
             .filter(|(_, &t)| t > 0.0)
-            .min_by(|a, b| a.1.partial_cmp(b.1).unwrap_or(std::cmp::Ordering::Equal))
+            .min_by(|a, b| a.1.total_cmp(b.1).then_with(|| a.0.cmp(b.0)))
             .map(|(&(a, b), &t)| (a, b, t))
     }
 }
