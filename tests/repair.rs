@@ -98,3 +98,13 @@ fn the_largest_hop_limit_does_not_panic() {
     net.add_agent(2, 1.0);
     assert_eq!(net.find_path(1, 2, u32::MAX), None);
 }
+
+#[test]
+fn a_nan_trust_step_leaves_trust_alone() {
+    let mut network = plato_relay::RelayNetwork::with_config(0.1, 0.02, f32::NAN, f32::NAN, 3600);
+    network.set_trust(1, 2, 0.5);
+    network.boost_trust(1, 2);
+    assert_eq!(network.trust(1, 2), 0.5);
+    network.degrade_trust(1, 2);
+    assert_eq!(network.trust(1, 2), 0.5);
+}

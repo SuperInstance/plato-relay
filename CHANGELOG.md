@@ -7,3 +7,4 @@
 - A NaN energy or an unusable hop cost refuses the send; `set_trust` refuses NaN and returns whether it was stored.
 - A path to or from an agent that does not exist is not found; lists of agents are sorted.
 - README lists only what the crate does.
+- A NaN trust step leaves trust unchanged. Before, a successful send with a NaN boost gave the link full trust.

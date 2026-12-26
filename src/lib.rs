@@ -162,12 +162,12 @@ impl RelayNetwork {
 
     pub fn boost_trust(&mut self, from: AgentId, to: AgentId) {
         let current = self.trust(from, to);
-        self.set_trust(from, to, (current + self.trust_boost).min(1.0));
+        self.set_trust(from, to, current + self.trust_boost);
     }
 
     pub fn degrade_trust(&mut self, from: AgentId, to: AgentId) {
         let current = self.trust(from, to);
-        self.set_trust(from, to, (current - self.trust_degrade).max(0.0));
+        self.set_trust(from, to, current - self.trust_degrade);
     }
 
     /// Apply time-based trust decay (halflife model)
