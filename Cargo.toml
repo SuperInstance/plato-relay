@@ -1,8 +1,10 @@
 [package]
 license = "MIT"
 name = "plato-relay"
-version = "0.1.0"
+version = "0.3.0"
 edition = "2021"
-description = "Mycorrhizal I2I relay — emergent routing through trust-weighted hop chains"
+description = "Mycorrhizal I2I relay — fewest-hop routing over an in-memory trust graph"
+repository = "https://github.com/SuperInstance/plato-relay"
+exclude = ["**/__pycache__/", "*.egg-info/"]
 
 [dependencies]
