@@ -1,10 +1,15 @@
 [package]
 license = "MIT"
 name = "plato-relay"
-version = "0.3.0"
+version = "0.3.1"
 edition = "2021"
 description = "Mycorrhizal I2I relay — fewest-hop routing over an in-memory trust graph"
 repository = "https://github.com/SuperInstance/plato-relay"
+readme = "README.md"
+documentation = "https://docs.rs/plato-relay"
+rust-version = "1.70"
+keywords = ["routing", "trust", "graph", "relay"]
+categories = ["algorithms", "network-programming"]
 exclude = ["**/__pycache__/", "*.egg-info/"]
 
 [dependencies]
