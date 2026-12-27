@@ -4,6 +4,10 @@
 //! in-memory table; among those, the one whose trust values have the largest
 //! product.
 
+#[doc = include_str!("../README.md")]
+#[cfg(doctest)]
+pub struct ReadmeDoctests;
+
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 pub type AgentId = u32;

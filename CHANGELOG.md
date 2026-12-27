@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.1
+
+- Textbook README: lexicographic routing objective with proof sketch, delivery bookkeeping, vestigial `alive` flag stated, near-miss routing. No API or behaviour change; invariant tests added.
+
 ## 0.3.0
 
 - `find_path` honours `max_hops`, follows trust only in its direction, and breaks ties between shortest paths by trust. `send` no longer bypasses the hop limit.
